@@ -16,7 +16,6 @@
 import base64
 import http.server
 import json
-import re
 import threading
 from absl.testing import absltest
 from absl.testing import parameterized
@@ -85,15 +84,15 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
 
   def encrypt(self, key_name, data):
     plaintext = base64.b64decode(data['plaintext'])
-    context = base64.b64decode(data['context'])
-    ciphertext = _KEY_NAME_TO_AEAD[key_name].encrypt(plaintext, context)
+    associated_data = base64.b64decode(data['associated_data'])
+    ciphertext = _KEY_NAME_TO_AEAD[key_name].encrypt(plaintext, associated_data)
     resp = {'ciphertext': base64.b64encode(ciphertext).decode()}
     return json.dumps({'data': resp})
 
   def decrypt(self, key_name, data):
     ciphertext = base64.b64decode(data['ciphertext'])
-    context = base64.b64decode(data['context'])
-    plaintext = _KEY_NAME_TO_AEAD[key_name].decrypt(ciphertext, context)
+    associated_data = base64.b64decode(data['associated_data'])
+    plaintext = _KEY_NAME_TO_AEAD[key_name].decrypt(ciphertext, associated_data)
     resp = {'plaintext': base64.b64encode(plaintext).decode()}
     return json.dumps({'data': resp})
 
@@ -120,14 +119,22 @@ class HcVaultKmsAeadTest(parameterized.TestCase):
         plaintext, vaultaead.decrypt(ciphertext, associated_data=b'')
     )
 
-  def test_encrypt_decrypt_fails_with_nonempty_associated_data(self):
+  def test_encrypt_decrypt_with_associated_data(self):
     client = hvac.Client(url=_VAULT_URI, token=_TOKEN, verify=False)
     vaultaead = hcvault.new_aead(_KEY_PATH, client)
-    expected_error_msg_re = re.compile(r'.*only allows empty associated data.*')
-    with self.assertRaisesRegex(tink.TinkError, expected_error_msg_re):
-      _ = vaultaead.encrypt(plaintext=b'hello', associated_data=b'non-empty')
-    with self.assertRaisesRegex(tink.TinkError, expected_error_msg_re):
-      _ = vaultaead.decrypt(ciphertext=b'hello', associated_data=b'non-empty')
+    plaintext = b'plaintext'
+    associated_data = bytes(i for i in range(256))
+    ciphertext = vaultaead.encrypt(plaintext, associated_data)
+    self.assertEqual(plaintext, vaultaead.decrypt(ciphertext, associated_data))
+
+  def test_decrypt_with_wrong_associated_data_fails(self):
+    client = hvac.Client(url=_VAULT_URI, token=_TOKEN, verify=False)
+    vaultaead = hcvault.new_aead(_KEY_PATH, client)
+    ciphertext = vaultaead.encrypt(b'plaintext', b'associated_data')
+    with self.assertRaises(tink.TinkError):
+      _ = vaultaead.decrypt(ciphertext, b'wrong_associated_data')
+    with self.assertRaises(tink.TinkError):
+      _ = vaultaead.decrypt(ciphertext, b'')
 
   def test_encrypt_fails_with_unknown_key_name(self):
     client = hvac.Client(url=_VAULT_URI, token=_TOKEN, verify=False)

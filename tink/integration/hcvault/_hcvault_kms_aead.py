@@ -83,17 +83,12 @@ class _HcVaultKmsAead(aead.Aead):
 
   def encrypt(self, plaintext: bytes, associated_data: bytes) -> bytes:
     try:
-      if associated_data:
-        raise NotImplementedError(
-            'Tink HashiCorp Vault integration only allows empty associated'
-            ' data. `associated_data` is not supported as of hvac==v2.1.0. See'
-            ' https://github.com/hvac/hvac/issues/1107'
-        )
       response = self.client.secrets.transit.encrypt_data(
           name=self.key_name,
           plaintext=base64.b64encode(plaintext).decode(),
           context='',  # Always empty. Tink assumes derived=false.
           mount_point=self.mount_point,
+          associated_data=base64.b64encode(associated_data).decode(),
       )
       return response['data']['ciphertext'].encode()
     except Exception as e:
@@ -101,17 +96,12 @@ class _HcVaultKmsAead(aead.Aead):
 
   def decrypt(self, ciphertext: bytes, associated_data: bytes) -> bytes:
     try:
-      if associated_data:
-        raise NotImplementedError(
-            'Tink HashiCorp Vault integration only allows empty associated'
-            ' data. `associated_data` is not supported as of hvac==v2.1.0. See'
-            ' https://github.com/hvac/hvac/issues/1107'
-        )
       response = self.client.secrets.transit.decrypt_data(
           name=self.key_name,
           ciphertext=ciphertext.decode(),
           context='',  # Always empty. Tink assumes derived=false.
           mount_point=self.mount_point,
+          associated_data=base64.b64encode(associated_data).decode(),
       )
       return base64.b64decode(response['data']['plaintext'])
     except Exception as e:
