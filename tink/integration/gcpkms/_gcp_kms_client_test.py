@@ -20,6 +20,7 @@ from absl.testing import absltest
 from absl.testing import parameterized
 from google.api_core import exceptions as core_exceptions
 from google.cloud import kms_v1
+import google_crc32c
 
 from tink import core
 from tink.integration import gcpkms
@@ -39,6 +40,22 @@ CREDENTIAL_PATH = os.path.join(
 
 class CustomException(core_exceptions.GoogleAPIError):
   pass
+
+
+def _encrypt_response(key_uri: str) -> kms_v1.types.EncryptResponse:
+  return kms_v1.types.EncryptResponse(
+      name=key_uri.removeprefix('gcp-kms://'),
+      ciphertext=CIPHERTEXT,
+      ciphertext_crc32c=google_crc32c.value(CIPHERTEXT),
+      verified_plaintext_crc32c=True,
+      verified_additional_authenticated_data_crc32c=True,
+  )
+
+
+def _decrypt_response() -> kms_v1.types.DecryptResponse:
+  return kms_v1.types.DecryptResponse(
+      plaintext=PLAINTEXT, plaintext_crc32c=google_crc32c.value(PLAINTEXT)
+  )
 
 
 class GcpKmsClientTest(parameterized.TestCase):
@@ -122,7 +139,7 @@ class GcpKmsClientTest(parameterized.TestCase):
   )
   def test_aead_encryption_works(self, key_uri):
     kms_v1.KeyManagementServiceClient().encrypt.return_value = (
-        kms_v1.types.EncryptResponse(ciphertext=CIPHERTEXT)
+        _encrypt_response(key_uri)
     )
     gcp_client = gcpkms.GcpKmsClient(key_uri, CREDENTIAL_PATH)
     gcp_aead = gcp_client.get_aead(key_uri)
@@ -135,7 +152,7 @@ class GcpKmsClientTest(parameterized.TestCase):
   )
   def test_aead_decryption_works(self, key_uri):
     kms_v1.KeyManagementServiceClient().decrypt.return_value = (
-        kms_v1.types.DecryptResponse(plaintext=PLAINTEXT)
+        _decrypt_response()
     )
     gcp_client = gcpkms.GcpKmsClient(key_uri, CREDENTIAL_PATH)
     gcp_aead = gcp_client.get_aead(key_uri)
@@ -190,7 +207,7 @@ class GcpKmsClientTest(parameterized.TestCase):
 
   def test_new_client_aead_encryption_works(self):
     kms_v1.KeyManagementServiceClient().encrypt.return_value = (
-        kms_v1.types.EncryptResponse(ciphertext=CIPHERTEXT)
+        _encrypt_response(KEY_URI1)
     )
     kms_client = kms_v1.KeyManagementServiceClient()
     gcp_client = gcpkms.new_client(kms_v1_client=kms_client, key_uri=KEY_URI1)
@@ -200,7 +217,7 @@ class GcpKmsClientTest(parameterized.TestCase):
 
   def test_new_client_aead_decryption_works(self):
     kms_v1.KeyManagementServiceClient().decrypt.return_value = (
-        kms_v1.types.DecryptResponse(plaintext=PLAINTEXT)
+        _decrypt_response()
     )
     kms_client = kms_v1.KeyManagementServiceClient()
     gcp_client = gcpkms.new_client(kms_v1_client=kms_client, key_uri=KEY_URI1)

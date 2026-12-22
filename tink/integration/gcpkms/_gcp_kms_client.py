@@ -20,6 +20,7 @@ from google.api_core import exceptions as core_exceptions
 from google.auth import credentials as auth_credentials
 from google.cloud import kms_v1
 from google.oauth2 import service_account
+import google_crc32c
 
 import tink
 from tink import aead
@@ -35,7 +36,11 @@ _KMS_KEY_REGEX = re.compile(
 
 
 class _GcpKmsAead(aead.Aead):
-  """Implements the Aead interface for GCP KMS."""
+  """Implements the Aead interface for GCP KMS.
+
+  The integrity of each request and response is protected with CRC32C checksums.
+  See https://cloud.google.com/kms/docs/data-integrity-guidelines.
+  """
 
   def __init__(
       self, client: kms_v1.KeyManagementServiceClient, key_name: str
@@ -65,12 +70,30 @@ class _GcpKmsAead(aead.Aead):
           request={
               'name': self.name,
               'plaintext': plaintext,
+              'plaintext_crc32c': google_crc32c.value(plaintext),
               'additional_authenticated_data': associated_data,
+              'additional_authenticated_data_crc32c': google_crc32c.value(
+                  associated_data
+              ),
           }
       )
-      return response.ciphertext
     except core_exceptions.GoogleAPIError as e:
       raise tink.TinkError(e)
+    # KMS returns the name of the CryptoKeyVersion that was used, also when the
+    # request only specified a CryptoKey.
+    if response.name != self.name and not response.name.startswith(
+        self.name + '/cryptoKeyVersions/'
+    ):
+      raise tink.TinkError(
+          'The key name in the response does not match the requested key name.'
+      )
+    if not response.verified_plaintext_crc32c:
+      raise tink.TinkError('Checking the plaintext checksum failed.')
+    if not response.verified_additional_authenticated_data_crc32c:
+      raise tink.TinkError('Checking the associated data checksum failed.')
+    if response.ciphertext_crc32c != google_crc32c.value(response.ciphertext):
+      raise tink.TinkError('Ciphertext checksum mismatch.')
+    return response.ciphertext
 
   def decrypt(self, ciphertext: bytes, associated_data: bytes) -> bytes:
     if self.key_version_specified:
@@ -83,12 +106,21 @@ class _GcpKmsAead(aead.Aead):
           request={
               'name': self.name,
               'ciphertext': ciphertext,
+              'ciphertext_crc32c': google_crc32c.value(ciphertext),
               'additional_authenticated_data': associated_data,
+              'additional_authenticated_data_crc32c': google_crc32c.value(
+                  associated_data
+              ),
           }
       )
-      return response.plaintext
     except core_exceptions.GoogleAPIError as e:
       raise tink.TinkError(e)
+    # An unset checksum is treated as 0, the checksum of an empty plaintext.
+    if (response.plaintext_crc32c or 0) != google_crc32c.value(
+        response.plaintext
+    ):
+      raise tink.TinkError('Plaintext checksum mismatch.')
+    return response.plaintext
 
 
 class GcpKmsClient(tink.KmsClient):
