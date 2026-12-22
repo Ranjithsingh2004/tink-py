@@ -252,6 +252,22 @@ class JwtSignatureKeyManagerTest(parameterized.TestCase):
     with self.assertRaises(tink.TinkError):
       verify.verify_and_decode(alg_invalid, validator)
 
+    # The alg header is case-sensitive
+    alg_lower_case = gen_compact('{"alg":"es256"}', '{"iss":"issuer"}',
+                                 raw_sign)
+    with self.assertRaises(tink.TinkError):
+      verify.verify_and_decode(alg_lower_case, validator)
+
+    # Token with an alg header that is not a string
+    alg_not_a_string = gen_compact('{"alg":256}', '{"iss":"issuer"}', raw_sign)
+    with self.assertRaises(tink.TinkError):
+      verify.verify_and_decode(alg_not_a_string, validator)
+
+    # Token with a header that is not a JSON object
+    header_not_an_object = gen_compact('[]', '{"iss":"issuer"}', raw_sign)
+    with self.assertRaises(tink.TinkError):
+      verify.verify_and_decode(header_not_an_object, validator)
+
     # Token with empty header
     empty_header = gen_compact('{}', '{"iss":"issuer"}', raw_sign)
     with self.assertRaises(tink.TinkError):

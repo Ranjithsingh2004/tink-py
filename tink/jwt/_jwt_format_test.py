@@ -168,6 +168,28 @@ class JwtFormatTest(parameterized.TestCase):
     with self.assertRaises(_jwt_error.JwtInvalidError):
       _jwt_format.validate_header(header, 'ES256')
 
+  @parameterized.named_parameters([
+      ('lower_case', 'hs256'),
+      ('mixed_case', 'Hs256'),
+      # str.upper() maps U+017F (LATIN SMALL LETTER LONG S) to 'S'.
+      ('non_ascii', 'H\u017f256'),
+  ])
+  def test_validate_header_algorithm_is_case_sensitive(self, algorithm):
+    with self.assertRaises(_jwt_error.JwtInvalidError):
+      _jwt_format.validate_header({'alg': algorithm}, 'HS256')
+
+  @parameterized.parameters('null', 'true', '256', '["HS256"]', '{"a":"HS256"}')
+  def test_validate_header_rejects_non_string_algorithm(self, json_algorithm):
+    header = _json_util.json_loads('{"alg":%s}' % json_algorithm)
+    with self.assertRaises(_jwt_error.JwtInvalidError):
+      _jwt_format.validate_header(header, 'HS256')
+
+  @parameterized.parameters('null', 'true', '256', '"HS256"', '["alg"]')
+  def test_validate_header_rejects_non_object_header(self, json_header):
+    header = _json_util.json_loads(json_header)
+    with self.assertRaises(_jwt_error.JwtInvalidError):
+      _jwt_format.validate_header(header, 'HS256')
+
   def test_validate_header_with_unknown_algorithm_fails(self):
     header = _json_util.json_loads('{"alg":"HS123"}')
     with self.assertRaises(_jwt_error.JwtInvalidError):
