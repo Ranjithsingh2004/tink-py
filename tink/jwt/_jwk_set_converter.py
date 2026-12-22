@@ -41,6 +41,13 @@ _ECDSA_PARAMS = {
     jwt_ecdsa_pb2.ES512: ('ES512', 'P-521')
 }
 
+# Size in bytes of an encoded x or y coordinate, see RFC 7518, Section 6.2.1.2.
+_ECDSA_COORDINATE_SIZE = {
+    jwt_ecdsa_pb2.ES256: 32,
+    jwt_ecdsa_pb2.ES384: 48,
+    jwt_ecdsa_pb2.ES512: 66,
+}
+
 _ECDSA_NAME_TO_ALGORITHM = {
     alg_name: algorithm for algorithm, (alg_name, _) in _ECDSA_PARAMS.items()
 }
@@ -85,6 +92,40 @@ def _base64_encode(data: bytes) -> str:
 
 def _base64_decode(data: str) -> bytes:
   return _jwt_format.base64_decode(data.encode('utf8'))
+
+
+def _encode_coordinate(coordinate: bytes, size: int) -> str:
+  """Encodes an elliptic curve coordinate with exactly size bytes.
+
+  Tink keysets may contain coordinates with extra leading zero bytes, or with
+  leading zero bytes removed. In a JWK, the length must be the full size of a
+  coordinate, see RFC 7518, Sections 6.2.1.2 and 6.2.1.3.
+
+  Args:
+    coordinate: The big-endian encoded coordinate.
+    size: The size of a coordinate of the curve in bytes.
+
+  Returns:
+    The base64 encoded coordinate.
+
+  Raises:
+    TinkError if the coordinate does not fit into size bytes.
+  """
+  coordinate = coordinate.lstrip(b'\x00')
+  if len(coordinate) > size:
+    raise tink.TinkError('invalid ECDSA key: coordinate is too large')
+  return _base64_encode(coordinate.rjust(size, b'\x00'))
+
+
+def _decode_coordinate(
+    key: Dict[str, Union[str, List[str]]], name: str, size: int) -> bytes:
+  """Decodes key[name], which must encode exactly size bytes."""
+  coordinate = _base64_decode(_get_required_str(key, name))
+  if len(coordinate) != size:
+    raise tink.TinkError(
+        'invalid JWK: %r must have %d bytes, got %d'
+        % (name, size, len(coordinate)))
+  return coordinate
 
 
 def from_public_keyset_handle(keyset_handle: tink.KeysetHandle) -> str:
@@ -150,11 +191,12 @@ def _convert_jwt_ecdsa_key(
   if ecdsa_public_key.algorithm not in _ECDSA_PARAMS:
     raise tink.TinkError('unknown ecdsa algorithm')
   alg, crv = _ECDSA_PARAMS[ecdsa_public_key.algorithm]
+  size = _ECDSA_COORDINATE_SIZE[ecdsa_public_key.algorithm]
   output = {
       'kty': 'EC',
       'crv': crv,
-      'x': _base64_encode(ecdsa_public_key.x),
-      'y': _base64_encode(ecdsa_public_key.y),
+      'x': _encode_coordinate(ecdsa_public_key.x, size),
+      'y': _encode_coordinate(ecdsa_public_key.y, size),
       'use': 'sig',
       'alg': alg,
       'key_ops': ['verify'],
@@ -407,14 +449,15 @@ def _convert_to_ecdsa_key(
   if key.get('kty', None) != 'EC':
     raise tink.TinkError('invalid kty')
   _, crv = _ECDSA_PARAMS[algorithm]
+  size = _ECDSA_COORDINATE_SIZE[algorithm]
   if key.get('crv', None) != crv:
     raise tink.TinkError('invalid crv')
   _validate_use_and_key_ops(key)
   if 'd' in key:
     raise tink.TinkError('cannot convert private ECDSA key')
   ecdsa_public_key.algorithm = algorithm
-  ecdsa_public_key.x = _base64_decode(_get_required_str(key, 'x'))
-  ecdsa_public_key.y = _base64_decode(_get_required_str(key, 'y'))
+  ecdsa_public_key.x = _decode_coordinate(key, 'x', size)
+  ecdsa_public_key.y = _decode_coordinate(key, 'y', size)
   kid = _get_optional_str(key, 'kid')
   if kid is not None:
     ecdsa_public_key.custom_kid.value = kid

@@ -363,5 +363,7 @@ py_test(
         requirement("absl-py"),
         "//tink:secret_key_access",
         "//tink:tink_python",
+        "//tink/proto:jwt_ecdsa_py_pb2",
+        "//tink/proto:tink_py_pb2",
     ],
 )

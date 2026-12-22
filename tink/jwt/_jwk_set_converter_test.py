@@ -13,11 +13,13 @@
 # limitations under the License.
 """Tests for tink.python.tink.jwt._jwk_set_converter."""
 
+import base64
 import json
 
 from absl.testing import absltest
 from absl.testing import parameterized
 
+from tink.proto import jwt_ecdsa_pb2
 from tink.proto import tink_pb2
 import tink
 from tink import jwt
@@ -70,7 +72,7 @@ ES384_KEYSET = (
 
 ES384_JWK_SET = (
     '{"keys":[{"kty":"EC","crv":"P-384",'
-    '"x":"ANKO9aKGgoaavieUO4j8qS-4-8Rmv4HhtTQy5dBBeDI0wYCkWbaJN6i2_ssJKwbeZA",'
+    '"x":"0o71ooaChpq-J5Q7iPypL7j7xGa_geG1NDLl0EF4MjTBgKRZtok3qLb-ywkrBt5k",'
     '"y":"QcgwbHjBr5jzJ4lBYyJKm6Sk8zuM_0aprKRlBDYZj80uD-f34Em2e2C8WEbmBYtO",'
     '"use":"sig","alg":"ES384","key_ops":["verify"]}]}')
 
@@ -704,6 +706,29 @@ MLDSA87_JWK_SET = (
 )
 
 
+def _ecdsa_public_keyset_handle(algorithm, x, y) -> tink.KeysetHandle:
+  public_key = jwt_ecdsa_pb2.JwtEcdsaPublicKey(algorithm=algorithm, x=x, y=y)
+  keyset = tink_pb2.Keyset(primary_key_id=123)
+  key = keyset.key.add(
+      key_id=123,
+      status=tink_pb2.ENABLED,
+      output_prefix_type=tink_pb2.RAW)
+  key.key_data.type_url = (
+      'type.googleapis.com/google.crypto.tink.JwtEcdsaPublicKey')
+  key.key_data.value = public_key.SerializeToString()
+  key.key_data.key_material_type = tink_pb2.KeyData.ASYMMETRIC_PUBLIC
+  return tink.proto_keyset_format.parse_without_secret(
+      keyset.SerializeToString())
+
+
+def _base64_decode(data: str) -> bytes:
+  return base64.urlsafe_b64decode(data + '===')
+
+
+def _base64_encode(data: bytes) -> str:
+  return base64.urlsafe_b64encode(data).rstrip(b'=').decode('utf8')
+
+
 class JwkSetConverterTest(parameterized.TestCase):
 
   @parameterized.named_parameters([
@@ -895,7 +920,57 @@ class JwkSetConverterTest(parameterized.TestCase):
     with self.assertRaises(tink.TinkError):
       jwt.jwk_set_to_public_keyset_handle(jwk_set)
 
-  def test_ecdsa_key_with_small_x_primitive_fails(self):
+  @parameterized.named_parameters([
+      ('ES256', jwt_ecdsa_pb2.ES256, ES256_JWK_SET),
+      ('ES384', jwt_ecdsa_pb2.ES384, ES384_JWK_SET),
+      ('ES512', jwt_ecdsa_pb2.ES512, ES512_JWK_SET),
+  ])
+  def test_from_ecdsa_keyset_with_extra_leading_zeros(self, algorithm, jwk_set):
+    # Tink stores coordinates with an extra leading zero byte in some languages.
+    # In a JWK, they must have the full size of a coordinate, see RFC 7518,
+    # Sections 6.2.1.2 and 6.2.1.3.
+    jwk = json.loads(jwk_set)['keys'][0]
+    keyset_handle = _ecdsa_public_keyset_handle(
+        algorithm,
+        x=b'\x00' + _base64_decode(jwk['x']),
+        y=b'\x00' + _base64_decode(jwk['y']))
+    self.assertEqual(
+        jwt.jwk_set_from_public_keyset_handle(keyset_handle), jwk_set)
+
+  @parameterized.named_parameters([
+      ('ES256', jwt_ecdsa_pb2.ES256, 32),
+      ('ES384', jwt_ecdsa_pb2.ES384, 48),
+      ('ES512', jwt_ecdsa_pb2.ES512, 66),
+  ])
+  def test_from_ecdsa_keyset_pads_short_coordinates(self, algorithm, size):
+    keyset_handle = _ecdsa_public_keyset_handle(algorithm, x=b'\x01', y=b'\x02')
+    jwk_set = json.loads(jwt.jwk_set_from_public_keyset_handle(keyset_handle))
+    jwk = jwk_set['keys'][0]
+    self.assertEqual(
+        _base64_decode(jwk['x']), b'\x00' * (size - 1) + b'\x01')
+    self.assertEqual(
+        _base64_decode(jwk['y']), b'\x00' * (size - 1) + b'\x02')
+
+  @parameterized.named_parameters([
+      ('large_x', b'\x01' * 33, b'\x01' * 32),
+      ('large_y', b'\x01' * 32, b'\x01' * 33),
+  ])
+  def test_from_ecdsa_keyset_with_too_large_coordinate_fails(self, x, y):
+    keyset_handle = _ecdsa_public_keyset_handle(jwt_ecdsa_pb2.ES256, x=x, y=y)
+    with self.assertRaises(tink.TinkError):
+      jwt.jwk_set_from_public_keyset_handle(keyset_handle)
+
+  @parameterized.product(
+      jwk_set=[ES256_JWK_SET, ES384_JWK_SET, ES512_JWK_SET], name=['x', 'y'])
+  def test_ecdsa_key_with_invalid_coordinate_size_fails(self, jwk_set, name):
+    parsed = json.loads(jwk_set)
+    coordinate = _base64_decode(parsed['keys'][0][name])
+    for invalid in (b'', coordinate[1:], coordinate[:-1], b'\x00' + coordinate):
+      parsed['keys'][0][name] = _base64_encode(invalid)
+      with self.assertRaises(tink.TinkError):
+        jwt.jwk_set_to_public_keyset_handle(json.dumps(parsed))
+
+  def test_ecdsa_key_with_small_x_fails(self):
     jwk_set = """{"keys":[
         {
            "kty":"EC",
@@ -906,11 +981,10 @@ class JwkSetConverterTest(parameterized.TestCase):
            "use":"sig",
            "key_ops":["verify"]
         }]}"""
-    handle = jwt.jwk_set_to_public_keyset_handle(jwk_set)
     with self.assertRaises(tink.TinkError):
-      handle.primitive(jwt.JwtPublicKeyVerify)
+      jwt.jwk_set_to_public_keyset_handle(jwk_set)
 
-  def test_ecdsa_key_with_small_y_primitive_fails(self):
+  def test_ecdsa_key_with_small_y_fails(self):
     jwk_set = """{"keys":[
         {
            "kty":"EC",
@@ -921,9 +995,8 @@ class JwkSetConverterTest(parameterized.TestCase):
            "use":"sig",
            "key_ops":["verify"]
         }]}"""
-    handle = jwt.jwk_set_to_public_keyset_handle(jwk_set)
     with self.assertRaises(tink.TinkError):
-      handle.primitive(jwt.JwtPublicKeyVerify)
+      jwt.jwk_set_to_public_keyset_handle(jwk_set)
 
   def test_ecdsa_key_with_invalid_kty_to_public_keyset_handle_fails(self):
     jwk_set = """{"keys":[
