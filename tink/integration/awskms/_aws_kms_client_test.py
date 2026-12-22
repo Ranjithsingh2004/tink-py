@@ -14,10 +14,12 @@
 """Tests for tink.python.tink.integration.aws_kms_client."""
 
 import os
+import socket
 import tempfile
 
 from absl.testing import absltest
 import boto3
+from botocore import config as botocore_config
 
 import tink
 from tink.integration import awskms
@@ -187,6 +189,28 @@ class AwsKmsClientTest(absltest.TestCase):
   def test_wrong_credentials_path(self):
     with self.assertRaises(ValueError):
       awskms.AwsKmsClient(KEY_URI, '../credentials.txt')
+
+  def test_connection_error_raises_tink_error(self):
+    # Reserve a port that nothing listens on.
+    with socket.socket() as s:
+      s.bind(('localhost', 0))
+      port = s.getsockname()[1]
+    boto3_client = boto3.client(
+        aws_access_key_id='key_id_123',
+        aws_secret_access_key='key_123',
+        region_name='us-east-2',
+        service_name='kms',
+        endpoint_url=f'http://localhost:{port}',
+        config=botocore_config.Config(
+            connect_timeout=1, proxies={}, retries={'max_attempts': 0}
+        ),
+    )
+    kms_aead = awskms.new_client(boto3_client=boto3_client).get_aead(KEY_URI)
+
+    with self.assertRaises(tink.TinkError):
+      kms_aead.encrypt(b'plaintext', b'associated_data')
+    with self.assertRaises(tink.TinkError):
+      kms_aead.decrypt(b'ciphertext', b'associated_data')
 
   def test_parse_valid_credentials_works(self):
     config_file = tempfile.NamedTemporaryFile(delete=False)
