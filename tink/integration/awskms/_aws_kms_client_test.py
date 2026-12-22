@@ -45,6 +45,17 @@ KEY_URI_2 = (
     'b3ca2efd-a8fb-47f2-b541-7e20f8c5cd11'
 )
 
+# Key URIs in AWS partitions other than 'aws'.
+CHINA_KEY_URI = (
+    'aws-kms://arn:aws-cn:kms:cn-north-1:235739564943:key/'
+    '3ee50705-5a82-4f5b-9753-05c4f473922f'
+)
+
+GOV_CLOUD_KEY_URI = (
+    'aws-kms://arn:aws-us-gov:kms:us-gov-east-1:235739564943:key/'
+    '3ee50705-5a82-4f5b-9753-05c4f473922f'
+)
+
 GCP_KEY_URI = (
     'gcp-kms://projects/tink-test-infrastructure/locations/global/'
     'keyRings/unit-and-integration-testing/cryptoKeys/aead-key'
@@ -57,10 +68,26 @@ class AwsKmsClientTest(absltest.TestCase):
     self.assertTrue(_aws_kms_client._has_aws_key_uri_format(KEY_URI))
     self.assertTrue(_aws_kms_client._has_aws_key_uri_format(KEY_ALIAS_URI))
     self.assertTrue(_aws_kms_client._has_aws_key_uri_format(KEY_URI_2))
+    self.assertTrue(_aws_kms_client._has_aws_key_uri_format(CHINA_KEY_URI))
+    self.assertTrue(_aws_kms_client._has_aws_key_uri_format(GOV_CLOUD_KEY_URI))
 
   def test_has_aws_key_uri_format_is_false_for_invalid_key_uri(self):
     # a GCP key URI is not a valid AWS key URI.
     self.assertFalse(_aws_kms_client._has_aws_key_uri_format(GCP_KEY_URI))
+    # the partition must start with 'aws'
+    self.assertFalse(
+        _aws_kms_client._has_aws_key_uri_format(
+            'aws-kms://arn:other:kms:us-east-2:235739564943:key/'
+            '3ee50705-5a82-4f5b-9753-05c4f473922f'
+        )
+    )
+    # the service must be kms
+    self.assertFalse(
+        _aws_kms_client._has_aws_key_uri_format(
+            'aws-kms://arn:aws-us-gov:s3:us-gov-east-1:235739564943:key/'
+            '3ee50705-5a82-4f5b-9753-05c4f473922f'
+        )
+    )
     # key URI is case sensitive
     self.assertFalse(
         _aws_kms_client._has_aws_key_uri_format(
@@ -87,6 +114,26 @@ class AwsKmsClientTest(absltest.TestCase):
         ),
         'us-east-2',
     )
+
+  def test_get_region_from_key_arn_in_other_partition(self):
+    self.assertEqual(
+        _aws_kms_client._get_region_from_key_arn(
+            _aws_kms_client._key_uri_to_key_arn(GOV_CLOUD_KEY_URI)
+        ),
+        'us-gov-east-1',
+    )
+
+  def test_get_aead_in_other_partition(self):
+    aws_client = awskms.AwsKmsClient('', CREDENTIAL_PATH)
+    for key_uri, region in (
+        (CHINA_KEY_URI, 'cn-north-1'),
+        (GOV_CLOUD_KEY_URI, 'us-gov-east-1'),
+    ):
+      with self.subTest(key_uri=key_uri):
+        self.assertTrue(aws_client.does_support(key_uri))
+        kms_aead = aws_client.get_aead(key_uri)
+        self.assertEqual(kms_aead.client.meta.region_name, region)
+        self.assertEqual('aws-kms://' + kms_aead.key_arn, key_uri)
 
   def test_client_bound_to_key_uri(self):
     aws_client = awskms.AwsKmsClient(KEY_URI, CREDENTIAL_PATH)

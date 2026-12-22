@@ -67,7 +67,11 @@ class _AwsKmsAead(aead.Aead):
 
 
 def _has_aws_key_uri_format(key_uri: str) -> bool:
-  match = re.match('aws-kms://arn:aws:kms:([a-z0-9-]+):', key_uri)
+  # The partition is 'aws' for the standard AWS regions, and for example
+  # 'aws-cn' for the China regions and 'aws-us-gov' for AWS GovCloud (US).
+  match = re.match(
+      'aws-kms://arn:aws[a-zA-Z0-9-_]*:kms:([a-z0-9-]+):', key_uri
+  )
   return match is not None
 
 
@@ -131,7 +135,7 @@ def _parse_config(config_path: str) -> Tuple[str, str]:
 
 
 def _get_region_from_key_arn(key_arn: str) -> str:
-  # An AWS key ARN is of the form
+  # An AWS key ARN is of the form arn:<partition>:kms:<region>:<path>, e.g.
   # arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab.
   key_arn_parts = key_arn.split(':')
   if len(key_arn_parts) < 6:
